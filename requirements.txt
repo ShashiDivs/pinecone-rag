@@ -1,0 +1,15 @@
+fastapi
+uvicorn
+streamlit
+langchain
+langchain-community
+langchain-openai
+langchain-pinecone
+pinecone
+openai
+tavily-python
+python-dotenv
+pypdf
+tiktoken
+python-multipart
+langgraph

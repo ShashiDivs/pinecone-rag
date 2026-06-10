@@ -1,0 +1,119 @@
+import streamlit as st
+import requests
+
+API = "http://localhost:8000"
+
+st.set_page_config(page_title="PDF + Web Agent", page_icon="📄", layout="wide")
+
+
+def response_detail(resp):
+    try:
+        return resp.json().get("detail", resp.text)
+    except ValueError:
+        return resp.text or "Request failed."
+
+
+def render_steps(steps):
+    for step in steps:
+        tool = step.get("tool", "unknown")
+        st.markdown(f"**Tool:** `{tool}`")
+
+        if "input" in step:
+            st.markdown("**Input:**")
+            st.code(str(step["input"])[:600], language="text")
+
+        if "output" in step:
+            st.markdown("**Output:**")
+            st.code(str(step["output"])[:600], language="text")
+
+        st.divider()
+
+# ── Sidebar: upload ──────────────────────────────────────────────────────────
+with st.sidebar:
+    st.header("📂 Upload PDF")
+    uploaded = st.file_uploader("Choose a PDF", type=["pdf"])
+
+    if uploaded:
+        if st.button("⬆️ Ingest", use_container_width=True):
+            with st.spinner("Embedding and uploading to Pinecone…"):
+                resp = requests.post(
+                    f"{API}/upload",
+                    files={"file": (uploaded.name, uploaded.getvalue(), "application/pdf")},
+                )
+            if resp.ok:
+                data = resp.json()
+                st.session_state["namespace"] = data["namespace"]
+                st.success(f"✅ Ingested — {data['chunks']} chunks stored.")
+            else:
+                st.error(response_detail(resp))
+
+    if "namespace" in st.session_state:
+        st.info(f"Active namespace: `{st.session_state['namespace']}`")
+
+    st.divider()
+    st.markdown(
+        "**Flow**\n"
+        "1. Upload a PDF\n"
+        "2. Ask anything\n"
+        "3. Agent checks PDF first\n"
+        "4. Falls back to web search"
+    )
+
+# ── Main: chat ───────────────────────────────────────────────────────────────
+st.title("📄 PDF + Web RAG Agent")
+st.caption("Answers come from your PDF — or the web if needed.")
+
+if "messages" not in st.session_state:
+    st.session_state["messages"] = []
+
+# Render history
+for msg in st.session_state["messages"]:
+    with st.chat_message(msg["role"]):
+        st.markdown(msg["content"])
+        if msg["role"] == "assistant" and msg.get("steps"):
+            with st.expander("🔎 Agent reasoning"):
+                render_steps(msg["steps"])
+
+# Input
+if question := st.chat_input("Ask a question about your PDF or anything else…"):
+    if "namespace" not in st.session_state:
+        st.warning("Please upload and ingest a PDF first.")
+        st.stop()
+
+    st.session_state["messages"].append({"role": "user", "content": question})
+    with st.chat_message("user"):
+        st.markdown(question)
+
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking…"):
+            try:
+                resp = requests.post(
+                    f"{API}/ask",
+                    json={
+                        "question": question,
+                        "namespace": st.session_state["namespace"],
+                    },
+                    timeout=60,
+                )
+                if not resp.ok:
+                    answer = f"❌ Error: {response_detail(resp)}"
+                    steps = []
+                else:
+                    data = resp.json()
+                    answer = data["answer"]
+                    steps = data.get("steps", [])
+            except requests.exceptions.ConnectionError:
+                answer = "❌ Backend not reachable. Run `uvicorn app:app --reload` in `/backend`."
+                steps = []
+            except Exception as e:
+                answer = f"❌ Error: {e}"
+                steps = []
+
+        st.markdown(answer)
+        if steps:
+            with st.expander("🔎 Agent reasoning"):
+                render_steps(steps)
+
+    st.session_state["messages"].append(
+        {"role": "assistant", "content": answer, "steps": steps}
+    )
