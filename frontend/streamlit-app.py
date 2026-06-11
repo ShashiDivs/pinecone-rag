@@ -31,24 +31,31 @@ def render_steps(steps):
 # ── Sidebar: upload ──────────────────────────────────────────────────────────
 with st.sidebar:
     st.header("📂 Upload PDF")
+    vector_db = st.selectbox("Vector database", ["pinecone", "weaviate", "qdrant"])
     uploaded = st.file_uploader("Choose a PDF", type=["pdf"])
 
     if uploaded:
         if st.button("⬆️ Ingest", use_container_width=True):
-            with st.spinner("Embedding and uploading to Pinecone…"):
+            with st.spinner(f"Embedding and uploading to {vector_db}…"):
                 resp = requests.post(
                     f"{API}/upload",
                     files={"file": (uploaded.name, uploaded.getvalue(), "application/pdf")},
+                    data={"vector_db": vector_db},
                 )
             if resp.ok:
                 data = resp.json()
                 st.session_state["namespace"] = data["namespace"]
-                st.success(f"✅ Ingested — {data['chunks']} chunks stored.")
+                st.session_state["vector_db"] = data["vector_db"]
+                st.success(
+                    f"✅ Ingested into {data['vector_db']} — {data['chunks']} chunks stored."
+                )
             else:
                 st.error(response_detail(resp))
 
     if "namespace" in st.session_state:
         st.info(f"Active namespace: `{st.session_state['namespace']}`")
+    if "vector_db" in st.session_state:
+        st.info(f"Vector database: `{st.session_state['vector_db']}`")
 
     st.divider()
     st.markdown(
@@ -79,6 +86,9 @@ if question := st.chat_input("Ask a question about your PDF or anything else…"
     if "namespace" not in st.session_state:
         st.warning("Please upload and ingest a PDF first.")
         st.stop()
+    if vector_db != st.session_state.get("vector_db"):
+        st.warning("Please ingest the PDF into the selected vector database first.")
+        st.stop()
 
     st.session_state["messages"].append({"role": "user", "content": question})
     with st.chat_message("user"):
@@ -92,6 +102,7 @@ if question := st.chat_input("Ask a question about your PDF or anything else…"
                     json={
                         "question": question,
                         "namespace": st.session_state["namespace"],
+                        "vector_db": st.session_state["vector_db"],
                     },
                     timeout=60,
                 )

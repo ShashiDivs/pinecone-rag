@@ -30,6 +30,8 @@ ENV/
 # Local app/runtime files
 backend/uploads/
 uploads/
+weaviate_data/
+qdrant_data/
 *.log
 
 # Streamlit

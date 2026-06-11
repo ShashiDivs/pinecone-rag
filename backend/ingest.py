@@ -1,11 +1,9 @@
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_openai import OpenAIEmbeddings
-from langchain_pinecone import PineconeVectorStore
 import uuid
-from config import INDEX_NAME, EMBEDDING_MODEL
+from vectorstores import ingest_documents
 
-def ingest_pdf(pdf_path: str):
+def ingest_pdf(pdf_path: str, vector_db: str):
 
     namespace = str(uuid.uuid4())
 
@@ -15,8 +13,6 @@ def ingest_pdf(pdf_path: str):
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
     chunks = text_splitter.split_documents(docs)
 
-    embeddings = OpenAIEmbeddings(model=EMBEDDING_MODEL)
-    vectorstore = PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings)
-    vectorstore.add_documents(chunks, namespace=namespace)
+    ingest_documents(chunks, namespace=namespace, vector_db=vector_db)
 
     return {"namespace": namespace, "chunks": len(chunks)}

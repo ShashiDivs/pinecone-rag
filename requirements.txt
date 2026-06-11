@@ -13,3 +13,5 @@ pypdf
 tiktoken
 python-multipart
 langgraph
+weaviate-client
+qdrant-client

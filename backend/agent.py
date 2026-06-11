@@ -4,18 +4,18 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain.tools import tool
 from tools import search_web
 from prompts import SYSTEM_PROMPT
-from rag import PineconeRetriever
+from rag import get_retriever
 from config import CHAT_MODEL
 
 
 
-def build_agent(namespace: str):
+def build_agent(namespace: str, vector_db: str):
 
     @tool
     def search_pdf(query: str) -> str:
         """Search the ingested PDF for information related to the query."""
 
-        retriever = PineconeRetriever(namespace)
+        retriever = get_retriever(namespace, vector_db)
         return retriever.search(query)
     
     llm = ChatOpenAI(model=CHAT_MODEL)
@@ -28,8 +28,8 @@ def build_agent(namespace: str):
 
     return agent
 
-def run_agent(question: str, namespace: str):
-    agent = build_agent(namespace)
+def run_agent(question: str, namespace: str, vector_db: str):
+    agent = build_agent(namespace, vector_db)
     result = agent.invoke({"messages": [{"role": "user", "content": question}]})
 
     messages = result.get("messages", [])
