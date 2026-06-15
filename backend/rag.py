@@ -1,1 +1,1 @@
-from vectorstores import PineconeRetriever, WeaviateRetriever, get_retriever
+from vectorstores import get_retriever

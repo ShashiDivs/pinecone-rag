@@ -6,7 +6,10 @@ This project is a small RAG application that lets you upload a PDF, store its ch
 
 - Upload and ingest PDF files
 - Store PDF chunks in Pinecone, local Weaviate, or local Qdrant
+- Reuse an existing ingestion when the same PDF is uploaded again
+- Use an advanced retrieval pipeline by default: dense search, keyword search, hybrid fusion, RRF, and MMR
 - Ask questions about the uploaded PDF
+- Evaluate RAG answers with RAGAS
 - Fall back to web search when the PDF does not contain the answer
 - View basic tool reasoning in the Streamlit UI
 
@@ -171,11 +174,52 @@ http://localhost:8501
 2. Start the Streamlit app.
 3. Open the Streamlit URL in your browser.
 4. Select a vector database from the sidebar: `pinecone`, `weaviate`, or `qdrant`.
-5. Upload a PDF from the sidebar.
-6. Click **Ingest**.
-7. Ask a question in the chat input.
+5. Choose `Top K`.
+6. Upload a PDF from the sidebar.
+7. Click **Ingest**.
+8. Ask a question in the chat input.
+9. Open the **RAGAS Evaluation** tab to score a test question.
 
 The agent will search the PDF first. If the PDF does not contain relevant information, it can use Tavily web search.
+
+If the same PDF is uploaded again for the same vector database, the backend returns the existing namespace instead of embedding and upserting the file again.
+
+## RAGAS Evaluation
+
+The Streamlit app includes a **RAGAS Evaluation** tab. It uses the currently active namespace and selected vector database.
+
+Without a reference answer, it scores:
+
+```text
+faithfulness
+answer_relevancy
+```
+
+If you provide a reference answer, it also scores:
+
+```text
+context_precision
+context_recall
+answer_correctness
+```
+
+RAGAS uses LLM-based evaluation, so running it will call the configured OpenAI model.
+
+## Advanced Retrieval Pipeline
+
+Every vector database uses the same retrieval pipeline by default:
+
+```text
+dense vector search
++ local BM25-style keyword search
++ hybrid weighted fusion
++ Reciprocal Rank Fusion (RRF)
++ Maximal Marginal Relevance (MMR)
+```
+
+Dense search runs against the selected vector database: Pinecone, Weaviate, or Qdrant. Keyword search runs against the local chunk store saved during PDF ingestion. Hybrid fusion and RRF combine the dense and keyword rankings, then MMR reranks the candidates for diversity.
+
+Answers from the PDF are instructed to include citations such as `[C1]`, `[C2]`, and a short line naming the retrieval pipeline used.
 
 ## Project Structure
 
@@ -185,8 +229,11 @@ pinecone-rag/
 │   ├── app.py          # FastAPI routes
 │   ├── agent.py        # LangGraph agent setup
 │   ├── config.py       # Environment/config values
+│   ├── chunk_store.py  # Local chunk text store for keyword/hybrid/RRF
+│   ├── ingestion_registry.py # Tracks already-ingested PDFs by file hash
 │   ├── ingest.py       # PDF loading and Pinecone ingestion
 │   ├── rag.py          # Retriever exports
+│   ├── ragas_evaluator.py # RAGAS scoring endpoint logic
 │   ├── vectorstores.py # Pinecone, Weaviate, and Qdrant storage/retrieval
 │   ├── tools.py        # Web search tool
 │   └── prompts.py      # Agent system prompt

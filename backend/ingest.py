@@ -1,6 +1,7 @@
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 import uuid
+from chunk_store import save_chunks
 from vectorstores import ingest_documents
 
 def ingest_pdf(pdf_path: str, vector_db: str):
@@ -13,6 +14,7 @@ def ingest_pdf(pdf_path: str, vector_db: str):
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
     chunks = text_splitter.split_documents(docs)
 
+    save_chunks(namespace, chunks)
     ingest_documents(chunks, namespace=namespace, vector_db=vector_db)
 
     return {"namespace": namespace, "chunks": len(chunks)}

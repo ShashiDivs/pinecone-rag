@@ -29,6 +29,8 @@ ENV/
 
 # Local app/runtime files
 backend/uploads/
+backend/chunk_store/
+backend/ingestion_registry.json
 uploads/
 weaviate_data/
 qdrant_data/

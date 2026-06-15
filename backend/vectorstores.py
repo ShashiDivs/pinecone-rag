@@ -1,6 +1,8 @@
+import math
 import uuid
 
 import weaviate
+from chunk_store import keyword_search_records, load_chunks
 from langchain_openai import OpenAIEmbeddings
 from langchain_pinecone import PineconeVectorStore
 from qdrant_client import QdrantClient
@@ -152,6 +154,205 @@ def ingest_weaviate_documents(chunks, vectors, namespace: str) -> None:
         client.close()
 
 
+def cosine_similarity(left, right) -> float:
+    numerator = sum(a * b for a, b in zip(left, right))
+    left_norm = math.sqrt(sum(a * a for a in left))
+    right_norm = math.sqrt(sum(b * b for b in right))
+    if not left_norm or not right_norm:
+        return 0.0
+    return numerator / (left_norm * right_norm)
+
+
+def dedupe_texts(texts: list[str]) -> list[str]:
+    seen = set()
+    deduped = []
+    for text in texts:
+        if text and text not in seen:
+            seen.add(text)
+            deduped.append(text)
+    return deduped
+
+
+def normalize_record(text: str, metadata: dict | None = None, record_id: str | None = None) -> dict:
+    metadata = metadata or {}
+    source = str(metadata.get("source", ""))
+    page = str(metadata.get("page", 0))
+    return {
+        "id": record_id or str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{source}:{page}:{text}")),
+        "text": text,
+        "metadata": metadata,
+    }
+
+
+def dedupe_records(records: list[dict]) -> list[dict]:
+    seen = set()
+    deduped = []
+
+    for record in records:
+        key = record.get("text", "") or record.get("id")
+        if key and key not in seen:
+            seen.add(key)
+            deduped.append(record)
+
+    return deduped
+
+
+def weighted_rank_fusion(
+    dense_results: list[dict],
+    keyword_results: list[dict],
+    k: int,
+    dense_weight: float = 0.6,
+) -> list[dict]:
+    scores = {}
+    records_by_key = {}
+    keyword_weight = 1.0 - dense_weight
+
+    for rank, record in enumerate(dense_results, start=1):
+        key = record["text"]
+        records_by_key[key] = record
+        scores[key] = scores.get(key, 0.0) + dense_weight / rank
+    for rank, record in enumerate(keyword_results, start=1):
+        key = record["text"]
+        records_by_key[key] = record
+        scores[key] = scores.get(key, 0.0) + keyword_weight / rank
+
+    ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+    return [records_by_key[key] for key, _ in ranked[:k]]
+
+
+def reciprocal_rank_fusion(result_lists: list[list[dict]], k: int, rank_constant: int = 60) -> list[dict]:
+    scores = {}
+    records_by_key = {}
+
+    for results in result_lists:
+        for rank, record in enumerate(results, start=1):
+            key = record["text"]
+            records_by_key[key] = record
+            scores[key] = scores.get(key, 0.0) + 1 / (rank_constant + rank)
+
+    ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+    return [records_by_key[key] for key, _ in ranked[:k]]
+
+
+def mmr_select(query: str, candidates: list[dict], embeddings, k: int, lambda_mult: float = 0.5) -> list[dict]:
+    candidates = dedupe_records(candidates)
+    if len(candidates) <= k:
+        return candidates
+
+    candidate_texts = [record["text"] for record in candidates]
+    query_vector = embeddings.embed_query(query)
+    candidate_vectors = embeddings.embed_documents(candidate_texts)
+    selected_indexes = []
+    remaining_indexes = set(range(len(candidates)))
+
+    while remaining_indexes and len(selected_indexes) < k:
+        best_index = None
+        best_score = float("-inf")
+
+        for index in remaining_indexes:
+            relevance = cosine_similarity(query_vector, candidate_vectors[index])
+            diversity_penalty = 0.0
+
+            if selected_indexes:
+                diversity_penalty = max(
+                    cosine_similarity(candidate_vectors[index], candidate_vectors[selected])
+                    for selected in selected_indexes
+                )
+
+            score = lambda_mult * relevance - (1 - lambda_mult) * diversity_penalty
+            if score > best_score:
+                best_score = score
+                best_index = index
+
+        selected_indexes.append(best_index)
+        remaining_indexes.remove(best_index)
+
+    return [candidates[index] for index in selected_indexes]
+
+
+def citation_label(record: dict) -> str:
+    metadata = record.get("metadata", {})
+    source = metadata.get("source") or metadata.get("file") or "uploaded PDF"
+    page = metadata.get("page")
+
+    try:
+        page = int(page) + 1
+    except (TypeError, ValueError):
+        page = None
+
+    if page:
+        return f"{source}, page {page}"
+    return str(source)
+
+
+def format_context(records: list[dict], vector_db: str) -> str:
+    lines = [
+        "Retrieval pipeline used: dense vector search + local BM25-style keyword search + hybrid weighted fusion + Reciprocal Rank Fusion (RRF) + Maximal Marginal Relevance (MMR).",
+        f"Vector database used for dense search: {vector_db}.",
+        "Use the citations below when answering.",
+        "",
+    ]
+
+    for index, record in enumerate(records, start=1):
+        lines.append(f"[C{index}] Source: {citation_label(record)}")
+        lines.append(record["text"])
+        lines.append("")
+
+    return "\n".join(lines).strip()
+
+
+def is_overview_query(query: str) -> bool:
+    normalized = query.lower()
+    overview_phrases = [
+        "what is this file about",
+        "what is this pdf about",
+        "what is this document about",
+        "summarize",
+        "summary",
+        "overview",
+        "main topic",
+        "main idea",
+    ]
+    return any(phrase in normalized for phrase in overview_phrases)
+
+
+def document_overview_records(namespace: str, k: int) -> list[dict]:
+    records = load_chunks(namespace)
+    return records[:k]
+
+
+class StrategyRetriever:
+    def __init__(self, backend, namespace: str, vector_db: str, top_k: int = 5):
+        self.backend = backend
+        self.namespace = namespace
+        self.vector_db = vector_db
+        self.top_k = top_k
+        self.embeddings = get_embeddings()
+
+    def retrieve_records(self, query: str) -> list[dict]:
+        k = self.top_k
+        fetch_k = max(k * 4, 20)
+
+        if is_overview_query(query):
+            overview_records = document_overview_records(self.namespace, k=max(k, 6))
+            if overview_records:
+                return overview_records[:k]
+
+        dense_results = self.backend.dense_search_records(query, k=fetch_k)
+        keyword_results = keyword_search_records(self.namespace, query, k=fetch_k)
+        hybrid_results = weighted_rank_fusion(dense_results, keyword_results, k=fetch_k)
+        rrf_results = reciprocal_rank_fusion([dense_results, keyword_results, hybrid_results], k=fetch_k)
+        candidates = dedupe_records(rrf_results + hybrid_results + dense_results + keyword_results)
+
+        if not candidates:
+            return document_overview_records(self.namespace, k=k)
+
+        return mmr_select(query, candidates, self.embeddings, k=k)
+
+    def search(self, query: str) -> str:
+        return format_context(self.retrieve_records(query), self.vector_db)
+
+
 class PineconeRetriever:
     def __init__(self, namespace: str):
         self.vectorstore = PineconeVectorStore(
@@ -160,9 +361,17 @@ class PineconeRetriever:
             namespace=namespace,
         )
 
-    def search(self, query: str, k: int = 5):
+    def dense_search_records(self, query: str, k: int = 5):
         docs = self.vectorstore.similarity_search(query, k=k)
-        return "\n\n".join([doc.page_content for doc in docs])
+        return dedupe_records(
+            [
+                normalize_record(
+                    text=doc.page_content,
+                    metadata=dict(doc.metadata),
+                )
+                for doc in docs
+            ]
+        )
 
 
 class QdrantRetriever:
@@ -170,7 +379,7 @@ class QdrantRetriever:
         self.namespace = namespace
         self.embeddings = get_embeddings()
 
-    def search(self, query: str, k: int = 5):
+    def dense_search_records(self, query: str, k: int = 5):
         query_vector = self.embeddings.embed_query(query)
         client = get_qdrant_client()
         response = client.query_points(
@@ -186,7 +395,19 @@ class QdrantRetriever:
             ),
             limit=k,
         )
-        return "\n\n".join(point.payload.get("text", "") for point in response.points)
+        return dedupe_records(
+            [
+                normalize_record(
+                    text=point.payload.get("text", ""),
+                    metadata={
+                        "source": point.payload.get("source", ""),
+                        "page": point.payload.get("page", 0),
+                    },
+                    record_id=str(point.id),
+                )
+                for point in response.points
+            ]
+        )
 
 
 class WeaviateRetriever:
@@ -194,7 +415,7 @@ class WeaviateRetriever:
         self.namespace = namespace
         self.embeddings = get_embeddings()
 
-    def search(self, query: str, k: int = 5):
+    def dense_search_records(self, query: str, k: int = 5):
         query_vector = self.embeddings.embed_query(query)
         client = get_weaviate_client()
 
@@ -205,17 +426,34 @@ class WeaviateRetriever:
                 limit=k,
                 filters=Filter.by_property("namespace").equal(self.namespace),
             )
-            return "\n\n".join(
-                obj.properties.get("text", "") for obj in response.objects
+            return dedupe_records(
+                [
+                    normalize_record(
+                        text=obj.properties.get("text", ""),
+                        metadata={
+                            "source": obj.properties.get("source", ""),
+                            "page": obj.properties.get("page", 0),
+                        },
+                        record_id=str(obj.uuid),
+                    )
+                    for obj in response.objects
+                ]
             )
         finally:
             client.close()
 
 
-def get_retriever(namespace: str, vector_db: str):
+def get_retriever(
+    namespace: str,
+    vector_db: str,
+    top_k: int = 5,
+):
     selected = validate_vector_db(vector_db)
     if selected == "pinecone":
-        return PineconeRetriever(namespace)
-    if selected == "qdrant":
-        return QdrantRetriever(namespace)
-    return WeaviateRetriever(namespace)
+        backend = PineconeRetriever(namespace)
+    elif selected == "qdrant":
+        backend = QdrantRetriever(namespace)
+    else:
+        backend = WeaviateRetriever(namespace)
+
+    return StrategyRetriever(backend, namespace, selected, top_k=top_k)
