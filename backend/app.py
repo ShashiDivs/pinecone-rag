@@ -3,8 +3,9 @@ from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException
-from ingest import ingest_pdf
+from ingest import ingest_file
 from ingestion_registry import file_sha256, find_ingestion, save_ingestion
+from multimodal_ingest import SUPPORTED_EXTENSIONS
 from agent import run_agent
 from ragas_evaluator import evaluate_rag
 from config import (
@@ -37,19 +38,22 @@ def health():
     return {"status": "ok"}
 
 @app.post("/upload")
-async def upload_pdf(
+async def upload_file(
     file: UploadFile = File(...),
     vector_db: str = Form(default=VECTOR_DB),
 ):
-    if not file.filename.endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="File must be a PDF")
+    filename = Path(file.filename or "upload").name
+    extension = Path(filename).suffix.lower()
+    if extension not in SUPPORTED_EXTENSIONS:
+        supported = ", ".join(sorted(SUPPORTED_EXTENSIONS))
+        raise HTTPException(status_code=400, detail=f"Unsupported file type. Use: {supported}")
 
     try:
         selected_vector_db = validate_vector_db(vector_db)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     
-    dest = UPLOAD_DIR / file.filename
+    dest = UPLOAD_DIR / filename
     with dest.open("wb") as f:
         shutil.copyfileobj(file.file, f)
 
@@ -58,24 +62,26 @@ async def upload_pdf(
         existing = find_ingestion(file_hash, selected_vector_db)
         if existing:
             return {
-                "message": "PDF already ingested",
+                "message": "File already ingested",
                 "namespace": existing["namespace"],
                 "chunks": existing["chunks"],
+                "modality": existing.get("modality", "unknown"),
                 "vector_db": selected_vector_db,
                 "already_exists": True,
             }
 
-        result = ingest_pdf(dest, selected_vector_db)
-        save_ingestion(file_hash, selected_vector_db, result, file.filename)
+        result = ingest_file(dest, selected_vector_db)
+        save_ingestion(file_hash, selected_vector_db, result, filename)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         dest.unlink()
     
     return {
-        "message": "PDF uploaded and ingested successfully",
+        "message": "File uploaded and ingested successfully",
         "namespace": result["namespace"],
         "chunks": result["chunks"],
+        "modality": result["modality"],
         "vector_db": selected_vector_db,
         "already_exists": False,
     }

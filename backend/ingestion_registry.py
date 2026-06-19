@@ -40,5 +40,6 @@ def save_ingestion(file_hash: str, vector_db: str, result: dict, filename: str) 
         "vector_db": vector_db,
         "namespace": result["namespace"],
         "chunks": result["chunks"],
+        "modality": result.get("modality", "unknown"),
     }
     save_registry(registry)

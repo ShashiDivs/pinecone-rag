@@ -1,16 +1,16 @@
-# PDF + Web RAG Agent
+# Multimodal RAG Agent
 
-This project is a small RAG application that lets you upload a PDF, store its chunks in a vector database, and ask questions through a Streamlit chat UI. The backend uses FastAPI, LangChain/LangGraph, OpenAI models, Pinecone, local Weaviate, or local Qdrant vector search, and Tavily web search as a fallback.
+This project is a multimodal RAG application that ingests PDFs, images, audio, and video, stores derived chunks in a vector database, and answers questions through a Streamlit chat UI. The backend uses FastAPI, LangChain/LangGraph, OpenAI models, Pinecone, local Weaviate, or local Qdrant vector search, and Tavily web search as a fallback.
 
 ## Features
 
-- Upload and ingest PDF files
-- Store PDF chunks in Pinecone, local Weaviate, or local Qdrant
-- Reuse an existing ingestion when the same PDF is uploaded again
+- Upload and ingest PDFs, images, audio, and video
+- Store multimodal text representations in Pinecone, local Weaviate, or local Qdrant
+- Reuse an existing ingestion when the same file is uploaded again
 - Use an advanced retrieval pipeline by default: dense search, keyword search, hybrid fusion, RRF, and MMR
-- Ask questions about the uploaded PDF
+- Ask questions about the uploaded source
 - Evaluate RAG answers with RAGAS
-- Fall back to web search when the PDF does not contain the answer
+- Fall back to web search when the source does not contain the answer
 - View basic tool reasoning in the Streamlit UI
 
 ## Requirements
@@ -64,6 +64,11 @@ WEAVIATE_COLLECTION=PdfChunk
 # Optional Qdrant local settings.
 QDRANT_URL=http://localhost:6333
 QDRANT_COLLECTION=pdf_chunks
+
+# Optional multimodal settings.
+TRANSCRIPTION_MODEL=whisper-1
+VIDEO_FRAME_INTERVAL=30
+VIDEO_MAX_FRAMES=20
 ```
 
 Do not commit `.env`. It is ignored by git.
@@ -175,14 +180,44 @@ http://localhost:8501
 3. Open the Streamlit URL in your browser.
 4. Select a vector database from the sidebar: `pinecone`, `weaviate`, or `qdrant`.
 5. Choose `Top K`.
-6. Upload a PDF from the sidebar.
+6. Upload a PDF, image, audio file, or video from the sidebar.
 7. Click **Ingest**.
 8. Ask a question in the chat input.
 9. Open the **RAGAS Evaluation** tab to score a test question.
 
-The agent will search the PDF first. If the PDF does not contain relevant information, it can use Tavily web search.
+The agent will search the ingested source first. If it does not contain relevant information, it can use Tavily web search.
 
-If the same PDF is uploaded again for the same vector database, the backend returns the existing namespace instead of embedding and upserting the file again.
+If the same file is uploaded again for the same vector database, the backend returns the existing namespace instead of processing and upserting the file again.
+
+## Multimodal Ingestion
+
+Supported file types:
+
+```text
+PDF:   .pdf
+Image: .png, .jpg, .jpeg, .webp
+Audio: .mp3, .wav, .m4a, .ogg, .flac, .aac
+Video: .mp4, .mov, .mkv, .webm, .avi
+```
+
+Each modality is converted into retrievable text while retaining source metadata:
+
+```text
+PDF   -> extracted page text
+Image -> vision caption + visible text/OCR
+Audio -> timestamped speech transcription
+Video -> timestamped audio transcription + sampled frame captions/OCR
+```
+
+Video processing uses the bundled `imageio-ffmpeg` binary. By default it samples one frame every 30 seconds and processes at most 20 frames. Image, audio, and video ingestion call OpenAI vision/transcription APIs and therefore consume API usage.
+
+Media citations include timestamps when available, for example:
+
+```text
+[C1] lecture.mp3, 02:05
+[C2] demo.mp4, 06:12
+[C3] chart.png, image
+```
 
 ## RAGAS Evaluation
 
@@ -217,9 +252,9 @@ dense vector search
 + Maximal Marginal Relevance (MMR)
 ```
 
-Dense search runs against the selected vector database: Pinecone, Weaviate, or Qdrant. Keyword search runs against the local chunk store saved during PDF ingestion. Hybrid fusion and RRF combine the dense and keyword rankings, then MMR reranks the candidates for diversity.
+Dense search runs against the selected vector database: Pinecone, Weaviate, or Qdrant. Keyword search runs against the local chunk store saved during ingestion. Hybrid fusion and RRF combine the dense and keyword rankings, then MMR reranks the candidates for diversity.
 
-Answers from the PDF are instructed to include citations such as `[C1]`, `[C2]`, and a short line naming the retrieval pipeline used.
+Answers from ingested sources are instructed to include citations such as `[C1]`, `[C2]`, and a short line naming the retrieval pipeline used.
 
 ## Project Structure
 
@@ -230,8 +265,9 @@ pinecone-rag/
 │   ├── agent.py        # LangGraph agent setup
 │   ├── config.py       # Environment/config values
 │   ├── chunk_store.py  # Local chunk text store for keyword/hybrid/RRF
-│   ├── ingestion_registry.py # Tracks already-ingested PDFs by file hash
-│   ├── ingest.py       # PDF loading and Pinecone ingestion
+│   ├── ingestion_registry.py # Tracks already-ingested files by hash
+│   ├── ingest.py       # Routes and chunks all supported modalities
+│   ├── multimodal_ingest.py # Image, audio, and video processing
 │   ├── rag.py          # Retriever exports
 │   ├── ragas_evaluator.py # RAGAS scoring endpoint logic
 │   ├── vectorstores.py # Pinecone, Weaviate, and Qdrant storage/retrieval
@@ -299,6 +335,6 @@ http://localhost:6333/dashboard
 
 ## Notes
 
-- Uploaded PDFs are temporarily saved in `backend/uploads/` and removed after ingestion.
-- Each PDF ingestion gets a new namespace.
+- Uploaded files are temporarily saved in `backend/uploads/` and removed after ingestion.
+- Each new file ingestion gets a new namespace.
 - Keep `uv.lock` committed so other users can install the same dependency versions.

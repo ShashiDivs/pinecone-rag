@@ -62,18 +62,29 @@ def ensure_qdrant_collection(client):
 
 
 def ensure_weaviate_collection(client):
+    properties = [
+        Property(name="text", data_type=DataType.TEXT),
+        Property(name="namespace", data_type=DataType.TEXT),
+        Property(name="source", data_type=DataType.TEXT),
+        Property(name="page", data_type=DataType.INT),
+        Property(name="modality", data_type=DataType.TEXT),
+        Property(name="start_time", data_type=DataType.NUMBER),
+        Property(name="end_time", data_type=DataType.NUMBER),
+        Property(name="timestamp", data_type=DataType.NUMBER),
+    ]
+
     if client.collections.exists(WEAVIATE_COLLECTION):
-        return client.collections.get(WEAVIATE_COLLECTION)
+        collection = client.collections.get(WEAVIATE_COLLECTION)
+        existing = {prop.name for prop in collection.config.get().properties}
+        for prop in properties:
+            if prop.name not in existing:
+                collection.config.add_property(prop)
+        return collection
 
     return client.collections.create(
         name=WEAVIATE_COLLECTION,
         vector_config=Configure.Vectors.self_provided(),
-        properties=[
-            Property(name="text", data_type=DataType.TEXT),
-            Property(name="namespace", data_type=DataType.TEXT),
-            Property(name="source", data_type=DataType.TEXT),
-            Property(name="page", data_type=DataType.INT),
-        ],
+        properties=properties,
     )
 
 
@@ -116,6 +127,7 @@ def ingest_qdrant_documents(chunks, vectors, namespace: str) -> None:
                 id=point_id,
                 vector=vector,
                 payload={
+                    **chunk.metadata,
                     "text": chunk.page_content,
                     "namespace": namespace,
                     "source": source,
@@ -143,6 +155,7 @@ def ingest_weaviate_documents(chunks, vectors, namespace: str) -> None:
                 batch.add_object(
                     uuid=object_id,
                     properties={
+                        **chunk.metadata,
                         "text": chunk.page_content,
                         "namespace": namespace,
                         "source": source,
@@ -273,7 +286,16 @@ def mmr_select(query: str, candidates: list[dict], embeddings, k: int, lambda_mu
 def citation_label(record: dict) -> str:
     metadata = record.get("metadata", {})
     source = metadata.get("source") or metadata.get("file") or "uploaded PDF"
+    modality = metadata.get("modality")
     page = metadata.get("page")
+    timestamp = metadata.get("timestamp", metadata.get("start_time"))
+
+    if timestamp is not None:
+        seconds = max(0, int(float(timestamp)))
+        hours, remainder = divmod(seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        formatted = f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+        return f"{source}, {formatted}"
 
     try:
         page = int(page) + 1
@@ -282,6 +304,8 @@ def citation_label(record: dict) -> str:
 
     if page:
         return f"{source}, page {page}"
+    if modality in {"image", "video_frame"}:
+        return f"{source}, {modality.replace('_', ' ')}"
     return str(source)
 
 
@@ -399,10 +423,7 @@ class QdrantRetriever:
             [
                 normalize_record(
                     text=point.payload.get("text", ""),
-                    metadata={
-                        "source": point.payload.get("source", ""),
-                        "page": point.payload.get("page", 0),
-                    },
+                    metadata={key: value for key, value in point.payload.items() if key not in {"text", "namespace"}},
                     record_id=str(point.id),
                 )
                 for point in response.points
@@ -430,10 +451,7 @@ class WeaviateRetriever:
                 [
                     normalize_record(
                         text=obj.properties.get("text", ""),
-                        metadata={
-                            "source": obj.properties.get("source", ""),
-                            "page": obj.properties.get("page", 0),
-                        },
+                        metadata={key: value for key, value in obj.properties.items() if key not in {"text", "namespace"}},
                         record_id=str(obj.uuid),
                     )
                     for obj in response.objects

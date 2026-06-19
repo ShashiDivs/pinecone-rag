@@ -16,3 +16,4 @@ langgraph
 weaviate-client
 qdrant-client
 ragas
+imageio-ffmpeg
